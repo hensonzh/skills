@@ -35,6 +35,34 @@ function load(dir) {
     f.hash = digest(png);
     f.size = png.readUInt32BE(16) + "×" + png.readUInt32BE(20);
     assert(Array.isArray(f.checks) && f.checks.length, "No checks in " + f.id);
+    if (f.interaction !== undefined) {
+      const { video, events } = f.interaction;
+      assert(
+        Array.isArray(events) && events.length >= 2,
+        "Need at least two events for " + f.id,
+      );
+      let last = -1;
+      for (const e of events) {
+        assert(
+          Number.isSafeInteger(e.ms) &&
+            e.ms >= 0 &&
+            e.ms >= last &&
+            typeof e.label === "string" &&
+            e.label.trim(),
+          "Invalid timeline for " + f.id,
+        );
+        last = e.ms;
+      }
+      if (video !== undefined) {
+        assert(
+          typeof video === "string" &&
+            /^[a-zA-Z0-9_-]+\.(mp4|webm)$/.test(video),
+          "Invalid video name",
+        );
+        const file = fs.lstatSync(path.join(dir, video));
+        assert(file.isFile() && file.size > 0, "Missing recording for " + f.id);
+      }
+    }
     const rules = new Set();
     for (const c of f.checks) {
       assert(
@@ -147,9 +175,19 @@ function report(dir, base) {
       })
       .join("");
     for (const rule of checks.keys()) missing.push(f.id + " / " + rule);
+    if (prior?.interaction && !f.interaction)
+      missing.push(f.id + " / timeline");
+    if (prior?.interaction?.video && !f.interaction?.video)
+      missing.push(f.id + " / video");
+    const interaction = f.interaction;
+    const replay = interaction
+      ? `<details><summary>动态证据 · ${interaction.events.length} 个事件</summary>
+      ${interaction.video ? `<video style="display:block;max-width:100%;max-height:60vh" controls playsinline preload="none" src="${esc(interaction.video)}"></video>` : ""}
+      <ol>${interaction.events.map((e) => `<li>${(e.ms / 1000).toFixed(2)} 秒　${esc(e.label)}</li>`).join("")}</ol></details>`
+      : "";
     results.push({ id: f.id, hash: f.hash, state });
     links.push(`<a href="#f-${f.id}">${esc(f.title)} · ${f.size}</a>`);
-    return `<section id="f-${f.id}"><small>${f.size}　/　${state}　·　<a href="#top">目录</a></small><h2>${esc(f.title)}</h2><article><a href="${f.id}.png"><img loading="lazy" alt="${esc(f.title)}" src="${f.id}.png"></a><div>${f.path ? `<small>${esc(f.path)}</small>` : ""}<ol>${list}</ol></div></article></section>`;
+    return `<section id="f-${f.id}"><small>${f.size}　/　${state}　·　<a href="#top">目录</a></small><h2>${esc(f.title)}</h2><article><a href="${f.id}.png"><img loading="lazy" alt="${esc(f.title)}" src="${f.id}.png"></a><div>${f.path ? `<small>${esc(f.path)}</small>` : ""}<ol>${list}</ol>${replay}</div></article></section>`;
   });
   missing.push(...old.keys());
   totals.missing = missing.length;
