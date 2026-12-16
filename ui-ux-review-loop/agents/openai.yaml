@@ -1,0 +1,4 @@
+interface:
+  display_name: "UI/UX 体验评估循环"
+  short_description: "按用户任务采集页面证据，独立评审视觉与交互，比较改版前后结果"
+  default_prompt: "用 $ui-ux-review-loop 对关键路径做一轮体验评审，给出可复现证据、优先改进项和复测结果。"
