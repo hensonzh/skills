@@ -36,7 +36,19 @@ function load(dir) {
     f.size = png.readUInt32BE(16) + "×" + png.readUInt32BE(20);
     assert(Array.isArray(f.checks) && f.checks.length, "No checks in " + f.id);
     if (f.interaction !== undefined) {
-      const { video, events } = f.interaction;
+      const { video, events, motion } = f.interaction;
+      if (motion !== undefined) {
+        assert(
+          video &&
+            motion &&
+            ["atMs", "beforeMs", "afterMs", "stepMs"].every(
+              (k) => Number.isSafeInteger(motion[k]) && motion[k] > 0,
+            ) &&
+            motion.beforeMs <= motion.atMs &&
+            motion.stepMs <= motion.beforeMs + motion.afterMs,
+          "Invalid motion window for " + f.id,
+        );
+      }
       assert(
         Array.isArray(events) && events.length >= 2,
         "Need at least two events for " + f.id,
@@ -112,6 +124,19 @@ function report(dir, base) {
     links = [],
     missing = [];
   const problems = new Map();
+  const clips = new Map();
+  function clip(dir, file) {
+    const key = path.join(dir, file);
+    if (!clips.has(key))
+      clips.set(
+        key,
+        "data:video/" +
+          (file.endsWith(".mp4") ? "mp4" : "webm") +
+          ";base64," +
+          read(dir, file).toString("base64"),
+      );
+    return [...clips.keys()].indexOf(key);
+  }
   const blocks = current.frames.map((f) => {
     const prior = old.get(f.id);
     old.delete(f.id);
@@ -128,17 +153,52 @@ function report(dir, base) {
           ? "新增场景"
           : "基线";
     if (changed) totals.changed++;
-    if (changed && !repeat) {
+    const motion = f.interaction?.motion;
+    const prevMotion = prior?.interaction?.motion;
+    if (prevMotion && !motion) missing.push(f.id + " / motion");
+    const compareMotion = motion && prevMotion && !repeat;
+    if (compareMotion) {
+      for (const field of ["beforeMs", "afterMs", "stepMs"])
+        assert.equal(
+          motion[field],
+          prevMotion[field],
+          "Different motion " + field + " for " + f.id,
+        );
+    }
+    if ((changed && !repeat) || compareMotion) {
       const leftNew = !!crypto.randomInt(2);
-      const images = (leftNew ? [dir, base] : [base, dir])
-        .map(
-          (d, i) =>
-            `<figure><figcaption>${i ? "B" : "A"}</figcaption><img loading="lazy" alt="${i ? "B" : "A"}" src="data:image/png;base64,${read(d, f.id + ".png").toString("base64")}"></figure>`,
+      const title = esc(f.title) + " · " + f.size;
+      if (compareMotion) {
+        const videos = (
+          leftNew
+            ? [
+                [dir, f],
+                [base, prior],
+              ]
+            : [
+                [base, prior],
+                [dir, f],
+              ]
         )
-        .join("");
-      pairs.push(
-        `<section><h2>${esc(f.title)} · ${f.size}</h2><div class="pair">${images}</div></section>`,
-      );
+          .map(([d, frame], i) => {
+            const it = frame.interaction;
+            return `<figure><figcaption>${i ? "B" : "A"}</figcaption><video playsinline muted data-at="${it.motion.atMs}" data-clip="${clip(d, it.video)}"></video></figure>`;
+          })
+          .join("");
+        pairs.push(
+          `<section class="motion" data-before="${motion.beforeMs}" data-after="${motion.afterMs}" data-step="${motion.stepMs}"><h2>${title}</h2><div class="pair">${videos}</div></section>`,
+        );
+      } else {
+        const images = (leftNew ? [dir, base] : [base, dir])
+          .map(
+            (d, i) =>
+              `<figure><figcaption>${i ? "B" : "A"}</figcaption><img loading="lazy" alt="${i ? "B" : "A"}" src="data:image/png;base64,${read(d, f.id + ".png").toString("base64")}"></figure>`,
+          )
+          .join("");
+        pairs.push(
+          `<section><h2>${esc(f.title)} · ${f.size}</h2><div class="pair">${images}</div></section>`,
+        );
+      }
       keys.push({ id: f.id, candidate: leftNew ? "A" : "B" });
     }
     const checks = new Map(prior?.checks.map((c) => [c.id, c]));
@@ -191,13 +251,23 @@ function report(dir, base) {
   });
   missing.push(...old.keys());
   totals.missing = missing.length;
+  const player = clips.size
+    ? `<style>.pair video{display:block;width:100%;height:min(55vh,610px);object-fit:contain;background:#edf0ee}.replay{display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:800px;margin:14px auto}.replay button{font:inherit;border:1px solid #bbc9c5;border-radius:8px;background:white;padding:8px;cursor:pointer}.replay input{width:100%}</style>
+    <script>${read(__dirname, "replay.js")}
+    const sources=${JSON.stringify([...clips.values()])};
+    const observer=new IntersectionObserver(items=>{for(const {target,isIntersecting} of items){
+      if(isIntersecting && !target.stop)target.stop=bindMotion(target,sources);
+      if(!isIntersecting)target.stop?.();
+    }});
+    document.querySelectorAll(".motion").forEach(el=>observer.observe(el));</script>`
+    : "";
   if (pairs.length)
     write(
       dir,
       "blind.html",
       layout(
         "匿名对照",
-        `<p>${esc(current.task)}</p><p>先独立记录每组的第一落点、预期动作、选择理由与偏好，可选无差异。各组顺序独立随机。</p>${pairs.join("")}`,
+        `<p>${esc(current.task)}</p><p>先独立记录每组的第一落点、预期动作、选择理由与偏好，可选无差异。各组顺序独立随机。</p>${pairs.join("")}${player}`,
       ),
     );
   const header = `<p>${esc(current.task)}</p><small>${esc(current.environment)}<br>当前版本　${esc(current.version)}${previous ? "　/　上轮　" + esc(previous.version) : ""}</small>
